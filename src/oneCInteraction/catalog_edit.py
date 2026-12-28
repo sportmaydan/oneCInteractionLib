@@ -469,9 +469,19 @@ class CatalogEditManager(CatalogMergeMixin, CatalogReplaceMixin):
     # ======================================================================
     # cards
     # ======================================================================
+    def _protected_source_ok(self, c_ctxIn: _Ctx, d_cardIn: dict, b_allowIn: bool) -> bool:
+        """True when the card lies in one of `Connection.catalog_protected_sources` (or its subgroups) and in no other forbidden branch."""
+        if not b_allowIn:
+            return False
+        s_par = d_cardIn.get("parent_uuid", "")
+        d_ok = [g["uuid"] for g in c_ctxIn.groups.values() if g["code"] in self.conn.catalog_protected_sources]
+        d_other = [g["uuid"] for g in c_ctxIn.groups.values() if g["code"] in self.conn.catalog_forbidden_codes and g["uuid"] not in d_ok]
+        return any(c_ctxIn.is_under(s_par, u) for u in d_ok) and not any(c_ctxIn.is_under(s_par, u) for u in d_other)
+
     def move_products(self, l_itemsIn: list, b_dryRunIn: bool = True) -> dict:
-        """items: [{code, group_code, expected_group_code?, allow_protected_target?}]: changes only the parent group of a card. A card that already lies in a
-        forbidden group is never moved. A target inside a forbidden group is refused unless `allow_protected_target` is true AND the target is one of
+        """items: [{code, group_code, expected_group_code?, allow_protected_target?, allow_protected_source?}]: changes only the parent group of a card. A card that
+        already lies in a forbidden group is never moved, except with `allow_protected_source` true when it lies in one of `Connection.catalog_protected_sources`
+        (default: 00000004525 and its subgroups; the other forbidden group stays closed). A target inside a forbidden group is refused unless `allow_protected_target` is true AND the target is one of
         `Connection.catalog_protected_targets` (default: 00000004525 and its subgroups); the other forbidden group stays closed."""
         def prepare(c_ctx, l_it):
             l_codes = sorted({_s(d.get("code")) for d in l_it if _s(d.get("code"))})
@@ -485,7 +495,12 @@ class CatalogEditManager(CatalogMergeMixin, CatalogReplaceMixin):
             d_cur = c_ctx.groups.get(d_c["parent_uuid"])
             d_row = {"_tool": "move_products", "code": d_c["code"], "uuid": d_c["uuid"], "product": d_c["name"], "group_old": _view(d_cur) if d_cur else None}
             if c_ctx.in_forbidden(d_c):
-                return _Plan.refuse("forbidden", "forbidden_group", "Картка лежить у забороненій групі.", **d_row)
+                if not self._protected_source_ok(c_ctx, d_c, d.get("allow_protected_source") is True):
+                    c_s = _Plan.refuse("forbidden", "forbidden_group", "Картка лежить у забороненій групі.", **d_row)
+                    if d.get("allow_protected_source") is not True and self._protected_source_ok(c_ctx, d_c, True):
+                        c_s.reason += " Щоб перенести її звідти, передайте allow_protected_source=true."
+                    return c_s
+                d_row["protected_source"] = True
             c_c = self._check_expected(d, "expected_group_code", d_cur["code"] if d_cur else "")
             if c_c:
                 c_c.row = {**c_c.row, **d_row}
