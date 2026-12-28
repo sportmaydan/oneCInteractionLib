@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased (move out of the protected group)
+- `catalog.move_products`: `allow_protected_source: true` (per item) lets a card be moved OUT OF `00000004525` («- Товари -») or its subgroups (`Connection.catalog_protected_sources`); cards of the other forbidden group `00000004661` are still never moved. Dry run and the journal work as before (the move is undoable).
+
 ## Unreleased (empty calculation method test)
 - `post_document` for price documents judges an empty `СпособРасчетаЦены` by the presentation in a query (`ПРЕДСТАВЛЕНИЕССЫЛКИ`), not by `str()` of the COM enumeration value (which is not empty for an empty value, so nothing was filled).
 
