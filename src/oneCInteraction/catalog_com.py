@@ -7,6 +7,8 @@ is NOT in that dump, so its fields are probed at run time (see `assignment_schem
 from ._com import has_member, type_of, uuid_of
 from .errors import NotFoundError, OneCError, ValidationError
 from .log import log_sys
+from .catalog_com_barcodes import BarcodeGatewayMixin
+from .catalog_com_docedit import DocEditGatewayMixin
 from .catalog_com_docs import DocGatewayMixin
 from .catalog_com_merge import MergeGatewayMixin
 from .catalog_com_stockmove import StockMoveGatewayMixin
@@ -49,7 +51,7 @@ def value_desc(r: dict):
     return None if v is None or v == "" else v
 
 
-class ComGateway(MergeGatewayMixin, DocGatewayMixin, StockMoveGatewayMixin):
+class ComGateway(MergeGatewayMixin, DocGatewayMixin, StockMoveGatewayMixin, BarcodeGatewayMixin, DocEditGatewayMixin):
     """Real 1C access. One instance per Connection; all methods must run in the connection's COM thread."""
 
     def __init__(self, c_connectionIn):

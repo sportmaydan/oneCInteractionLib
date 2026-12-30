@@ -14,6 +14,8 @@ import time
 
 from . import image_fetch
 from ._normalize import norm
+from .catalog_barcodes import CatalogBarcodesMixin
+from .catalog_docedit import CatalogDocEditMixin
 from .catalog_journal import Journal
 from .catalog_merge import CatalogMergeMixin
 from .catalog_replace import CatalogReplaceMixin
@@ -159,7 +161,7 @@ class _Ctx:
         self.owner_varieties.clear()
 
 
-class CatalogEditManager(CatalogMergeMixin, CatalogReplaceMixin):
+class CatalogEditManager(CatalogMergeMixin, CatalogReplaceMixin, CatalogBarcodesMixin, CatalogDocEditMixin):
     """`connection.catalog`: batch tools for editing the catalog. Every method returns a JSON-friendly dict
     {tool, dry_run, operation, database, summary, incomplete, warnings, results[...]}."""
 
@@ -300,6 +302,10 @@ class CatalogEditManager(CatalogMergeMixin, CatalogReplaceMixin):
 
     def _apply(self, d_chIn: dict):
         k = d_chIn["kind"]
+        if k == "barcode":
+            return self._apply_barcode(d_chIn)
+        if k == "docfields":
+            return self._apply_docfields(d_chIn)
         if k in ("docedit", "pair_check"):
             return self._apply_replace(d_chIn)
         if k in ("doc", "regmove", "check"):
@@ -347,7 +353,11 @@ class CatalogEditManager(CatalogMergeMixin, CatalogReplaceMixin):
 
     def _revert(self, d_chIn: dict) -> None:
         k = d_chIn["kind"]
-        if k == "image":
+        if k == "barcode":
+            self._revert_barcode(d_chIn)
+        elif k == "docfields":
+            self._revert_docfields(d_chIn)
+        elif k == "image":
             if d_chIn.get("set_main") is not False:
                 self.gw.set_main_image(d_chIn["uuid"], d_chIn.get("old") or "")
             self.gw.set_attr("image", d_chIn["new"]["uuid"], "deletion_mark", True)
@@ -1085,6 +1095,10 @@ class CatalogEditManager(CatalogMergeMixin, CatalogReplaceMixin):
             if d is None:
                 return "Створений об'єкт не знайдено."
             return "Об'єкт вже позначений на видалення." if d["deleted"] else ""
+        if k == "barcode":
+            return self._differs_barcode(d_eIn)
+        if k == "docfields":
+            return self._differs_docfields(d_eIn)
         if k in ("doc", "regmove"):
             return self._differs_merge(d_eIn)
         if k in ("docedit", "pair_check"):

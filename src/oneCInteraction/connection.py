@@ -182,6 +182,8 @@ class Connection:
         self.catalog_not_duplicates_path = None     # JSON file with checked pairs that are not duplicates (None = memory only)
         self.catalog_time_budget = None
         self.catalog_protected_targets = ("00000004525",)     # forbidden groups that cards may be moved INTO with allow_protected_target=true
+        self.catalog_barcode_prefix = "200"                    # internal EAN-13: prefix + running number + check digit (set_barcodes)
+        self.catalog_barcode_seq_limit = 100_000_000            # running numbers from this one up belong to other schemes and are ignored when generating
         self.catalog_protected_sources = ("00000004525",)     # forbidden groups that cards may be moved OUT OF with allow_protected_source=true
         self.catalog_property_assignments = {}      # {'card': 'assignment name', 'variety': '...'} for create_property
         self.catalog_assignment_register = {"name": "НазначенияСвойствОбъектов", "property": "Свойство", "object": "Объект"}

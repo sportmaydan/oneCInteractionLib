@@ -415,12 +415,31 @@ Batch tools for editing groups, cards, properties and varieties. Every method ta
 | `set_main_product_image` | `{code, image_uuid, expected_main_image?}`: makes one of the card's existing pictures the main one (formats 1C opens only) |
 | `list_product_images(codes)` | read only: pictures of cards `[{uuid, name, file_name, is_main, opens_in_1c}]`, `main_image`, `forbidden` |
 | `attach_product_image` | `{code, url, name?, set_as_main?, replace?, expected_main_image?}`: `set_as_main=false` only adds the file, the main image stays; downloads the picture on the server and stores it as the card's main image (see below) |
+| `set_barcodes` | `{code, variety_uuid?, barcode?}`: `code` = code or article of the card; `variety_uuid` puts the barcode on that characteristic (else on the card); no `barcode` = a generated internal EAN-13 (see below), a given one must have a correct EAN-13 check digit and be free. An existing barcode of the card / characteristic is never changed (`exists`); one held by another card is an error with its code |
+| `update_document(doc_type, number_or_uuid, lines, comment?, date?, dry_run)` | `lines: [{line_number, expected_code, price?, quantity?, variety_uuid?}]` of a saved «Замовлення постачальнику» / «Замовлення покупця» (see below) |
 | `undo_operation(ref, b_dryRunIn)` | operation `"17"` or one row `"17.3"` |
 
 Rules: groups listed in `Connection.catalog_forbidden_codes` (default `00000004525`, `00000004661`, with all subgroups) are never changed (cards, varieties, groups),
 except that a property value's caption may be edited; nothing is deleted, only marked; each write goes to the journal (`catalog_journal_path`, JSON lines:
 operation, time, object, old and new value, database) and `undo_operation` restores the old value only if nobody changed the object since.
 `catalog_time_budget` (seconds) makes a long batch return the rest as `not_processed`. Read-only snapshot: `oneCInteraction.catalog_snapshot.iter_snapshot(conn)`.
+
+### `set_barcodes`
+Barcodes live in `РегистрСведений.Штрихкоды` (card, characteristic, type, unit). Internal barcodes of this base are EAN-13 `200` + a 9-digit running number + the check digit
+(card 00000018104 → 2000985449854); the next one is the largest number below `Connection.catalog_barcode_seq_limit` (100 000 000; bigger numbers belong to other schemes) plus one,
+skipping taken ones (`catalog_barcode_prefix`, default `200`). The 1C generator itself is not in the metadata dump, so this is derived from the data: compare the first generated barcode of a
+dry run with the last one in the base before the first real run. The record type is copied from an existing EAN13 record, the unit is the card's storage unit. `nomenclature.get(...)` returns
+`barcodes` of the card and of every characteristic. Undo deletes the record it wrote.
+
+### `update_document`
+One call = one document = one transaction. Per row: `expected_code` must match the product of that line (code or article), otherwise `conflict` and the document is not written at all; the new sum keeps the
+row's discount ratio, VAT is recomputed from the row's rate (a warning when the old VAT was computed differently), the document total moves by the change. A posted document is posted again, an unposted one
+stays unposted; a refusal of 1C (closed period, no stock, …) rolls everything back and the reason is returned (`period_closed` for closed periods); deletion-marked documents are refused. Journal entry
+kind `docfields` with the old and new values; undo writes the old values back (and posts again) unless the document was changed since. Not run on a real base: check on a copy.
+
+### `create_supplier_order` currency
+`s_currencyIn` (`UAH|USD|PLN|EUR`) and `n_rateIn`: without them the order is in hryvnias as before. A non-hryvnia currency without a rate takes the rate of `РегистрСведений.КурсыВалют` on the
+document date; the dry run shows the rate, its multiplicity and the date it is valid from (a warning when it is older than 14 days). Item prices are in the document currency.
 
 ### `attach_product_image`
 Downloads `url` on the machine that runs the library and writes it to `Справочник.ХранилищеДополнительнойИнформации` (owner = the card) and sets

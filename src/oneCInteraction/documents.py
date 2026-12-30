@@ -352,6 +352,63 @@ class DocumentsManager:
                                        "sum": round(r["qty"] * r["price"] * (1 - r["disc"] / 100), 2)} for r in l_itemsIn]
         c_planIn.d_fields["total"] = round(sum(i["sum"] for i in c_planIn.d_fields["items"]), 2)
 
+    # ---- currency of a document ------------------------------------------------------
+    _CURRENCY_CODES = {"UAH": "980", "USD": "840", "EUR": "978", "PLN": "985"}
+    _STALE_RATE_DAYS = 14
+
+    def _currency(self, c_planIn, s_currencyIn: str, n_rateIn, dt_in, c_contractIn):
+        """(currency ref, rate, multiplicity) for a document in UAH / USD / EUR / PLN, or None when there is an error (in the plan).
+        The rate is taken as given (multiplicity 1) or, when not given, from РегистрСведений.КурсыВалют on the document date: the plan then shows the rate
+        and the date it is valid from. UAH is always 1."""
+        s_cur = str(s_currencyIn or "").strip().upper()
+        if s_cur not in self._CURRENCY_CODES:
+            c_planIn.l_errors.append(f"Валюта '{s_currencyIn}' не підтримується: UAH, USD, PLN або EUR.")
+            return None
+        if n_rateIn is not None:
+            try:
+                n_given = float(n_rateIn)
+            except (TypeError, ValueError):
+                n_given = 0.0
+            if n_given <= 0:
+                c_planIn.l_errors.append(f"Курс має бути числом більше 0, отримано {n_rateIn!r}.")
+                return None
+        c_ref = self.c_connection.first_ref("SELECT ПЕРВЫЕ 1 Ссылка AS Ref FROM Справочник.Валюты WHERE Наименование = &N И ПометкаУдаления = ЛОЖЬ", {"N": s_cur}) \
+            or self.c_connection.first_ref("SELECT ПЕРВЫЕ 1 Ссылка AS Ref FROM Справочник.Валюты WHERE Код = &C И ПометкаУдаления = ЛОЖЬ", {"C": self._CURRENCY_CODES[s_cur]})
+        if c_ref is None:
+            c_planIn.l_errors.append(f"Валюту {s_cur} не знайдено в довіднику «Валюти».")
+            return None
+        d_f = c_planIn.d_fields
+        d_f["currency"] = s_cur
+        if s_cur == "UAH":
+            if n_rateIn is not None and abs(n_given - 1.0) > 1e-9:
+                c_planIn.l_errors.append("Для гривні курс завжди 1: rate не передавайте або передайте 1.")
+                return None
+            n_rate, n_mult = 1.0, 1
+            d_f.update(rate=1.0, rate_multiplicity=1, rate_source="гривня")
+        elif n_rateIn is not None:
+            n_rate, n_mult = n_given, 1
+            d_f.update(rate=n_rate, rate_multiplicity=1, rate_source="передано в запиті", rate_date=None)
+        else:
+            l_r = self.c_connection.query_rows(
+                "SELECT Период AS Dt, Курс AS Rate, Кратность AS Mult FROM РегистрСведений.КурсыВалют.СрезПоследних(&D, Валюта = &C)", {"D": dt_in, "C": c_ref}, 1)
+            if not l_r or not float(l_r[0]["Rate"] or 0):
+                c_planIn.l_errors.append(f"У 1С немає курсу {s_cur} на {dt_in:%d.%m.%Y}: передайте rate.")
+                return None
+            n_rate, n_mult = float(l_r[0]["Rate"]), int(l_r[0]["Mult"] or 1) or 1
+            s_dt = str(l_r[0]["Dt"] or "")[:10]
+            d_f.update(rate=n_rate, rate_multiplicity=n_mult, rate_date=s_dt, rate_source="1С (регістр «Курси валют»)")
+            try:
+                if (dt_in.date() - datetime.fromisoformat(s_dt).date()).days > self._STALE_RATE_DAYS:
+                    c_planIn.l_warnings.append(f"Курс {s_cur} у 1С діє з {s_dt[8:10]}.{s_dt[5:7]}.{s_dt[:4]} (давній): перевірте або передайте rate.")
+            except ValueError:
+                pass
+        try:
+            if c_contractIn is not None and str(self.c_v8.String(c_contractIn.ВалютаВзаиморасчетов)) not in ("", str(self.c_v8.String(c_ref))):
+                c_planIn.l_warnings.append(f"Валюта договору контрагента {self.c_v8.String(c_contractIn.ВалютаВзаиморасчетов)}, документ у {s_cur}: 1С може відмовити або перерахувати.")
+        except Exception:  # noqa: BLE001  the contract has no such attribute in this configuration
+            pass
+        return c_ref, n_rate, n_mult
+
     # ---- sales-like documents (realization / invoice) and receipt ------
     def _create_goods_document(self, s_docNameIn: str, s_whatIn: str, s_partyCodeIn: str, s_warehouseCodeIn: str, l_itemsIn: list,
                                b_dryRunIn: bool, b_postIn: bool, b_supplierIn: bool, dt_dateIn, d_headerIn: dict = None,
@@ -366,14 +423,16 @@ class DocumentsManager:
             c_party, c_contract = self._party(c_plan, s_partyCodeIn, b_supplierIn)
             c_wh = self._warehouse(c_plan, s_warehouseCodeIn)
             c_org = self._org(c_plan)
+            d_cur = self._currency(c_plan, d_headerIn["currency"], d_headerIn.get("rate"), dt_date, c_contract) if (d_headerIn or {}).get("currency") else None
             c_ptype = None
             if s_priceTypeIn and not b_supplierIn:
                 c_ptype = self._price_type(c_plan, s_priceTypeIn)
             elif c_contract is not None and not b_supplierIn:
                 c_ptype = c_contract.ТипЦен
             l_rows = self._items(c_plan, l_itemsIn, c_wh, c_ptype, dt_date, b_priceRequiredIn=b_supplierIn, b_discountOkIn=not b_supplierIn)
+            d_show = {k: v for k, v in (d_headerIn or {}).items() if k not in ("currency", "rate")}
             c_plan.d_fields.update({"counteragent": s_partyCodeIn, "warehouse": s_warehouseCodeIn, "date": dt_date.isoformat(),
-                                    "posted_requested": b_postIn, **(d_headerIn or {})})
+                                    "posted_requested": b_postIn, **d_show})
             self._summary(c_plan, l_rows)
             if c_plan.l_errors or b_dryRunIn:
                 return _fail(c_plan)
@@ -384,8 +443,11 @@ class DocumentsManager:
                 log_sys(f"{s_docNameIn}: default filling skipped: {e}", 1)
             c_doc.Дата = com_date(dt_date)
             c_doc.Организация, c_doc.Контрагент, c_doc.ДоговорКонтрагента = c_org, c_party, c_contract
-            c_doc.ВалютаДокумента = self.c_connection.find_ref("Валюты", s_codeIn="980", s_whatIn="Валюту")
-            c_doc.КурсВзаиморасчетов, c_doc.КратностьВзаиморасчетов = 1.0, 1
+            if d_cur is not None:
+                c_doc.ВалютаДокумента, c_doc.КурсВзаиморасчетов, c_doc.КратностьВзаиморасчетов = d_cur
+            else:
+                c_doc.ВалютаДокумента = self.c_connection.find_ref("Валюты", s_codeIn="980", s_whatIn="Валюту")
+                c_doc.КурсВзаиморасчетов, c_doc.КратностьВзаиморасчетов = 1.0, 1
             c_doc.Комментарий = (d_headerIn or {}).get("comment") or "Створено через oneCInteraction"
             if (d_headerIn or {}).get("comment"):
                 c_plan.d_fields["comment"] = d_headerIn["comment"]
@@ -588,11 +650,17 @@ class DocumentsManager:
 
     def create_supplier_order(self, s_supplierCodeIn: str, s_warehouseCodeIn: str, l_itemsIn: list, b_dryRunIn: bool = False,
                               b_postIn: bool = False, s_commentIn: str = "", s_incomingNumberIn: str = "",
-                              dt_dateIn: datetime = None) -> structures.WriteResult:
+                              dt_dateIn: datetime = None, s_currencyIn: str = "", n_rateIn: float = None) -> structures.WriteResult:
         """Order to a supplier (ЗаказПоставщику), unposted by default. Items [{article|code, characteristic?, quantity, price}]:
         the purchase price is required, no discounts. s_commentIn goes to the document comment (e.g. the supplier's invoice
-        number); s_warehouseCodeIn is a warehouse code or name. Existing products are looked up by article/code, never created."""
-        d_header = {k: v for k, v in (("incoming_number", s_incomingNumberIn), ("comment", s_commentIn)) if v}
+        number); s_warehouseCodeIn is a warehouse code or name. Existing products are looked up by article/code, never created.
+        s_currencyIn (UAH | USD | PLN | EUR; empty = hryvnia as before) is the currency of the document, so the prices of the items are in it; n_rateIn is its
+        rate to UAH (multiplicity 1). Without n_rateIn the rate of 1C on the document date is used and the plan shows it with the date it is valid from."""
+        d_header = {k: v for k, v in (("incoming_number", s_incomingNumberIn), ("comment", s_commentIn), ("currency", s_currencyIn)) if v}
+        if n_rateIn is not None:
+            if not s_currencyIn:
+                raise ValidationError("rate без currency не має сенсу: вкажіть валюту (UAH, USD, PLN, EUR).")
+            d_header["rate"] = n_rateIn
         return self._create_goods_document("ЗаказПоставщику", "Замовлення постачальнику", s_supplierCodeIn, s_warehouseCodeIn, l_itemsIn,
                                            b_dryRunIn, b_postIn, True, dt_dateIn, d_header)
 

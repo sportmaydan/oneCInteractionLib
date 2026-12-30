@@ -3,6 +3,7 @@ import copy
 
 from _fakes import make_conn
 from oneCInteraction.catalog_edit import CatalogEditManager
+from oneCInteraction.catalog_edit_base import RowError
 from oneCInteraction.errors import NotFoundError, OneCError
 
 
@@ -92,6 +93,22 @@ class FakeGateway:
         self.settlements = 100.0
         self.post_drops_stock = False       # simulate a posting that does not move the stock
         self.in_tx = None
+        self.articles = {"ART-P2": ["p2"], "ART-DUP": ["p1", "p2"]}     # article -> card uuids (set_barcodes accepts a code or an article)
+        # update_document: a saved document as document_snapshot() returns it
+        self.edocs = {
+            "d-so": {"header": {"uuid": "d-so", "type": "ЗаказПоставщику", "number": "00000000079", "date": "2026-02-10T18:31:42", "posted": True, "deleted": False,
+                                "comment": "WE001827", "total": 330.0, "use_vat": True, "include_vat": True, "currency": "UAH"},
+                     "lines": [{"line": 1, "product_uuid": "pv", "product_code": "00000010010", "product_article": "ART-PV", "product_name": "Товар з варіаціями",
+                                "variety_uuid": "var-1", "variety_name": "Розмір: M", "qty": 2.0, "price": 100.0, "sum": 200.0, "vat": 33.33, "vat_percent": 20.0, "discount": 0.0},
+                               {"line": 2, "product_uuid": "p2", "product_code": "00000010002", "product_article": "ART-P2", "product_name": "Кросівки 2",
+                                "variety_uuid": "", "variety_name": "", "qty": 1.0, "price": 130.0, "sum": 130.0, "vat": 21.67, "vat_percent": 20.0, "discount": 0.0}]},
+            "d-co": {"header": {"uuid": "d-co", "type": "ЗаказПокупателя", "number": "00000000079", "date": "2025-05-01T10:00:00", "posted": False, "deleted": False,
+                                "comment": "", "total": 180.0, "use_vat": False, "include_vat": False, "currency": "UAH"},
+                     "lines": [{"line": 1, "product_uuid": "p2", "product_code": "00000010002", "product_article": "ART-P2", "product_name": "Кросівки 2",
+                                "variety_uuid": "", "variety_name": "", "qty": 2.0, "price": 100.0, "sum": 180.0, "vat": None, "vat_percent": 0.0, "discount": 10.0}]},
+            "d-del": {"header": {"uuid": "d-del", "type": "ЗаказПоставщику", "number": "00000000080", "date": "2026-02-11T10:00:00", "posted": True, "deleted": True,
+                                 "comment": "", "total": 10.0, "use_vat": False, "include_vat": False, "currency": "UAH"}, "lines": []}}
+        self.edit_error = None              # a message: apply_document_edit refuses with it (like 1C refusing to post)
         self.nodes["image"] = {"img-old": {"uuid": "img-old", "name": "old.jpg", "file_name": "old.jpg", "owner_uuid": "p3", "deleted": False, "kind": "Изображение"},
                                "img-dead": {"uuid": "img-dead", "name": "dead.jpg", "file_name": "dead.jpg", "owner_uuid": "pv2", "deleted": True, "kind": "Изображение"}}
         self.IMAGE_KIND = "Изображение"
@@ -320,6 +337,80 @@ class FakeGateway:
     def document_lines_state(self, doc, uuid, table, lines):
         d = next(x for x in self.fdocs if x["uuid"] == uuid)
         return [{"line": ln["line"], "product_uuid": ln["product"], "variety_uuid": ln["variety_uuid"], "unit_uuid": ln["unit_uuid"]} for ln in d["lines"] if ln["line"] in lines]
+
+    # ---- barcodes -----------------------------------------------------------
+    def cards_by_article(self, articles):
+        out = {}
+        for a in articles:
+            if a in self.articles:
+                out[a] = [copy.deepcopy(self.nodes["nomenclature"][u]) for u in self.articles[a]]
+        return out
+
+    def barcode_records(self, owner):
+        return [{"barcode": b["barcode"], "variety_uuid": b["variety"], "type": "EAN13"} for b in self.barcodes if b["owner"] == owner]
+
+    def barcode_owners(self, code):
+        out = []
+        for b in self.barcodes:
+            if b["barcode"] == code:
+                c = self.nodes["nomenclature"][b["owner"]]
+                v = self.nodes["variety"].get(b["variety"]) if b["variety"] else None
+                out.append({"owner_uuid": b["owner"], "owner_code": c["code"], "owner_name": c["name"], "variety_uuid": b["variety"], "variety_name": v["name"] if v else ""})
+        return out
+
+    def max_internal_barcode(self, prefix, limit):
+        n = 0
+        for b in self.barcodes:
+            s = b["barcode"]
+            if len(s) == 13 and s.isdigit() and s.startswith(prefix) and int(s[len(prefix):12]) < limit:
+                n = max(n, int(s[len(prefix):12]))
+        return n
+
+    def add_barcode(self, owner, variety, barcode):
+        self._fail("add_barcode", barcode)
+        self.writes.append(("add_barcode", owner, variety, barcode))
+        assert not self.barcode_owners(barcode)
+        self.barcodes.append({"id": f"b-{len(self.barcodes) + 1}", "owner": owner, "variety": variety or "", "barcode": barcode})
+
+    def remove_barcode(self, owner, variety, barcode):
+        self.writes.append(("remove_barcode", owner, variety, barcode))
+        before = len(self.barcodes)
+        self.barcodes = [b for b in self.barcodes if not (b["owner"] == owner and b["variety"] == (variety or "") and b["barcode"] == barcode)]
+        if len(self.barcodes) == before:
+            raise NotFoundError("no such record")
+
+    def barcode_exists(self, owner, variety, barcode):
+        return any(o["owner_uuid"] == owner and o["variety_uuid"] == (variety or "") for o in self.barcode_owners(barcode))
+
+    # ---- update_document ------------------------------------------------------
+    def find_documents(self, doc, ident, date=""):
+        out = []
+        for u, d in self.edocs.items():
+            h = d["header"]
+            if h["type"] == doc and ident in (u, h["number"]) and (not date or h["date"].startswith(date)):
+                out.append({"uuid": u, "number": h["number"], "date": h["date"]})
+        return out
+
+    def document_snapshot(self, doc, uuid):
+        return copy.deepcopy(self.edocs[uuid])
+
+    def apply_document_edit(self, doc, uuid, edits, comment, total, posted):
+        self._fail("apply_document_edit")
+        if self.edit_error:
+            raise RowError("period_closed", self.edit_error)
+        self.writes.append(("apply_document_edit", uuid, posted))
+        d = self.edocs[uuid]
+        for e in edits:
+            ln = next(x for x in d["lines"] if x["line"] == e["line"])
+            ln.update(price=e["price"], qty=e["qty"], sum=e["sum"])
+            if e.get("vat") is not None:
+                ln["vat"] = e["vat"]
+            if e.get("variety") is not None:
+                ln["variety_uuid"] = e["variety"]
+        if comment is not None:
+            d["header"]["comment"] = comment
+        if total is not None:
+            d["header"]["total"] = total
 
     # ---- part 2 -----------------------------------------------------------
     def stock_of(self, kind, uuid):

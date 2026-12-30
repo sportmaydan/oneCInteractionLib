@@ -761,6 +761,20 @@ class NomenclatureManager(NomenclatureWriteMixin):
                 )
             ))
 
+        # Barcodes: of the card itself (empty characteristic) and of every characteristic
+        l_card_barcodes = []
+        try:
+            d_bc = {}
+            for r in self.c_connection.query_rows(
+                    "SELECT Штрихкод AS Code, ХарактеристикаНоменклатуры AS charRef FROM РегистрСведений.Штрихкоды WHERE Владелец = &P ORDER BY Штрихкод",
+                    {"P": c_productRefIn}, 1000):
+                d_bc.setdefault(r["charRef"] or "", []).append(str(r["Code"] or "").strip())
+            l_card_barcodes = list(d_bc.get("", []))
+            for v in l_varieties:
+                v.barcodes = list(d_bc.get(v.char_uuid or "", []))
+        except Exception as e:
+            log_sys(f"Error fetching barcodes for {s_articleIn}: {e}", 1)
+
         # Fetch last arrival date
         dt_last_arrival = None
         try:
@@ -815,7 +829,8 @@ class NomenclatureManager(NomenclatureWriteMixin):
             s_codeIn=s_codeIn,
             s_parent_uuidIn=s_parent_uuidIn,
             dt_last_arrivalIn=dt_last_arrival,
-            l_propertiesIn=l_properties
+            l_propertiesIn=l_properties,
+            barcodes=l_card_barcodes
         )
 
     @legacy_result(lambda: [])
