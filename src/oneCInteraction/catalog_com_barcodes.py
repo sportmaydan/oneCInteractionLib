@@ -55,8 +55,18 @@ class BarcodeGatewayMixin:
         return 0
 
     def barcode_type_ean13(self):
-        """The enumeration value «EAN13» taken from an existing record of the register as a COM value (None when the register has no EAN-13 yet)."""
-        return self.conn.first_ref(f"SELECT ПЕРВЫЕ 1 ТипШтрихкода AS Ref FROM {_REG} WHERE ПРЕДСТАВЛЕНИЕССЫЛКИ(ТипШтрихкода) = &K", {"K": "EAN13"})
+        """The enumeration value «EAN13» as a COM value, taken from the register: the distinct types are selected together with their presentations and the
+        name is compared here (1C does not allow comparing a presentation with text inside a query). None when the register has no EAN-13 record yet."""
+        c_query = self.c_v8.NewObject("Query")
+        c_query.Text = f"SELECT DISTINCT ТипШтрихкода AS Kind, ПРЕДСТАВЛЕНИЕ(ТипШтрихкода) AS KindName FROM {_REG}"
+        c_res = c_query.Execute()
+        if c_res is None or c_res.IsEmpty():
+            return None
+        c_sel = c_res.Select()
+        while c_sel.Next():
+            if str(self.c_v8.String(c_sel.KindName)).strip().upper() == "EAN13":
+                return c_sel.Kind
+        return None
 
     def barcodes_by_cards(self, l_ownerUuidsIn: list) -> dict:
         """owner uuid -> [{'barcode','variety_uuid'}] for get_product."""

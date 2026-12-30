@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased (barcode type lookup)
+- Fix: `set_barcodes` real run failed because the type «EAN13» was compared as text inside a 1C query. The distinct types of the register are now selected with `ПРЕДСТАВЛЕНИЕ(ТипШтрихкода)`, the name is compared in Python and the found enumeration value is written.
+
 ## Unreleased (barcodes, update_document, currency)
 - `catalog.set_barcodes(items, dry_run)`: items `{code, variety_uuid?, barcode?}` (≤200). Without `barcode` an internal EAN-13 (`200` + running number + check digit) is generated; a given one is checked (EAN-13 check digit) and written as it is; an existing barcode of the card/characteristic is kept (`exists`); a barcode of another card is an error with its code. Journal and undo.
 - `nomenclature.get(...)`: `barcodes` on the card and on every variety.
