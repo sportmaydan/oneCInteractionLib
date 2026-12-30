@@ -103,10 +103,13 @@ class Variety:
     characteristics: list
     price_purchase: Optional[Price] = None
     char_uuid: str = ""
+    barcodes: Optional[list] = None  # barcodes of THIS characteristic (strings); of a card without characteristics: the card's own
 
     def __post_init__(self):
         if self.price_purchase is None:
             self.price_purchase = Price(0.0, type="Закупочная")
+        if self.barcodes is None:
+            self.barcodes = []
 
 
 @dto([("name", "s_name", "s_nameIn"), ("article", "s_article", "s_articleIn"), ("varieties", "l_variety", "l_varietyIn"),
@@ -134,8 +137,11 @@ class Nomenclature:
     kind: str = ""
     vat_rate: str = ""
     category: str = ""
+    barcodes: Optional[list] = None  # barcodes of the card itself (empty characteristic), strings
 
     def __post_init__(self):
+        if self.barcodes is None:
+            self.barcodes = []
         if self.images is None:
             self.images = []
         if self.properties is None:

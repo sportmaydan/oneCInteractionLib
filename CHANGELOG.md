@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased (barcodes, update_document, currency)
+- `catalog.set_barcodes(items, dry_run)`: items `{code, variety_uuid?, barcode?}` (≤200). Without `barcode` an internal EAN-13 (`200` + running number + check digit) is generated; a given one is checked (EAN-13 check digit) and written as it is; an existing barcode of the card/characteristic is kept (`exists`); a barcode of another card is an error with its code. Journal and undo.
+- `nomenclature.get(...)`: `barcodes` on the card and on every variety.
+- `catalog.update_document(doc_type, number_or_uuid, lines, comment, date, dry_run)`: price / quantity / characteristic of rows of a saved «Замовлення постачальнику» or «Замовлення покупця»; `expected_code` guard, sums + VAT + total recalculated, posted documents posted again, one transaction (1C refusal = full rollback with the reason), journal and undo. Not run on a real base.
+- `documents.create_supplier_order(..., s_currencyIn, n_rateIn)`: UAH / USD / PLN / EUR; without a rate the 1C rate on the document date is used and shown (with its date) in the dry run.
+
 ## Unreleased (move out of the protected group)
 - `catalog.move_products`: `allow_protected_source: true` (per item) lets a card be moved OUT OF `00000004525` («- Товари -») or its subgroups (`Connection.catalog_protected_sources`); cards of the other forbidden group `00000004661` are still never moved. Dry run and the journal work as before (the move is undoable).
 
