@@ -85,18 +85,60 @@ class BarcodeGatewayMixin:
         c_kind = self.barcode_type_ean13()
         if c_kind is None:
             raise OneCError("У регістрі «Штрихкоди» немає жодного запису типу EAN13, тип взяти нізвідки. Запис не створено.")
-        c_card = self.ref("nomenclature", s_ownerUuidIn)
-        c_reg = self.c_v8.InformationRegisters.Штрихкоды
-        c_set = c_reg.CreateRecordSet()
-        c_set.Filter.Штрихкод.Set(s_barcodeIn)
-        c_rec = c_set.Add()
-        c_rec.Штрихкод, c_rec.Владелец, c_rec.ТипШтрихкода = s_barcodeIn, c_card, c_kind
-        c_rec.ЕдиницаИзмерения = c_card.ЕдиницаХраненияОстатков
-        c_rec.ХарактеристикаНоменклатуры = self._char_ref(s_varietyUuidIn)
+        s_step = "картка"
         try:
+            c_card = self.ref("nomenclature", s_ownerUuidIn)
+            s_step = "набір записів регістра"
+            c_reg = self.c_v8.InformationRegisters.Штрихкоды
+            c_set = c_reg.CreateRecordSet()
+            c_set.Filter.Штрихкод.Set(s_barcodeIn)
+            c_rec = c_set.Add()
+            s_step = "заповнення полів запису"
+            c_rec.Штрихкод, c_rec.Владелец, c_rec.ТипШтрихкода = s_barcodeIn, c_card, c_kind
+            c_rec.ЕдиницаИзмерения = c_card.ЕдиницаХраненияОстатков
+            c_rec.ХарактеристикаНоменклатуры = self._char_ref(s_varietyUuidIn)
+            # the same fields as the records made by 1C itself: quality «Новый», the series empty (a reference of its own type, not None)
+            c_rec.Качество = self._quality_new()
+            c_series = self._empty_of("СерииНоменклатуры")
+            if c_series is not None:
+                c_rec.СерияНоменклатуры = c_series
+            s_step = "запис набору"
             c_set.Write(False)          # add without replacing the other records of the register
+        except OneCError:
+            raise
         except Exception as e:  # noqa: BLE001
-            raise OneCError(f"Не вдалося записати штрихкод {s_barcodeIn}: {format_com_error(e, self.conn.s_prog_id)}") from e
+            raise OneCError(f"Не вдалося записати штрихкод {s_barcodeIn} (картка {s_ownerUuidIn}, характеристика {s_varietyUuidIn or '—'}), крок «{s_step}»: "
+                            f"{self._com_failure(e)}") from e
+        if not self.barcode_exists(s_ownerUuidIn, s_varietyUuidIn, s_barcodeIn):
+            raise OneCError(f"Штрихкод {s_barcodeIn} записано, але в регістрі «Штрихкоди» його не видно: перевірте вручну.")
+
+    def _com_failure(self, e: Exception) -> str:
+        """Full text of a failed 1C call: the COM error plus the messages 1C put in the user message queue."""
+        s_why = format_com_error(e, self.conn.s_prog_id)
+        l_msgs = self.conn._take_user_messages()
+        if l_msgs:
+            s_why += " | Повідомлення 1С: " + "; ".join(m for m in l_msgs if m not in s_why)
+        return s_why + (f" | {e!r}" if len(s_why) < 60 else "")
+
+    def _quality_new(self):
+        """Quality «Новый» (the value every record of the register has): the predefined item, else found by name."""
+        c = self.c_v8
+        try:
+            c_ref = c.Catalogs.Качество.Новый
+            if c_ref is not None and not c_ref.IsEmpty():
+                return c_ref
+        except Exception:  # noqa: BLE001
+            pass
+        c_ref = c.Catalogs.Качество.FindByDescription("Новый", True)
+        if c_ref is None or c_ref.IsEmpty():
+            raise OneCError("У довіднику «Якість» не знайдено значення «Новый»: запис штрихкоду зупинено.")
+        return c_ref
+
+    def _empty_of(self, s_catalogIn: str):
+        try:
+            return getattr(self.c_v8.Catalogs, s_catalogIn).EmptyRef()
+        except Exception:  # noqa: BLE001
+            return None
 
     def remove_barcode(self, s_ownerUuidIn: str, s_varietyUuidIn: str, s_barcodeIn: str) -> None:
         """Removes the record (barcode, card, characteristic); other records of the same barcode are kept."""
