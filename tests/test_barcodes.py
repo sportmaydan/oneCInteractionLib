@@ -121,3 +121,18 @@ def test_write_failure_is_reported_for_the_row_only():
     gw.fail_on = ("add_barcode", None)
     r = conn.catalog.set_barcodes([{"code": "00000010002"}], False)
     assert statuses(r) == ["error"] and "boom" in r["results"][0]["reason"] and not any(b["owner"] == "p2" for b in gw.barcodes)
+
+
+def test_ean13_type_is_picked_by_name_in_python_not_compared_in_the_query():
+    from _fakes import make_conn, FakeRef
+    from oneCInteraction.catalog_com import ComGateway
+    seen = {}
+
+    def rows(text, params):
+        seen["q"] = text
+        return [{"Kind": "kind-code128", "KindName": "Code128"}, {"Kind": "kind-ean13", "KindName": "EAN13"}]
+    gw = ComGateway(make_conn(rows))
+    assert gw.barcode_type_ean13() == "kind-ean13"
+    assert "DISTINCT" in seen["q"] and "ПРЕДСТАВЛЕНИЕ(ТипШтрихкода)" in seen["q"] and "WHERE" not in seen["q"] and "&" not in seen["q"]
+    assert ComGateway(make_conn(lambda t, p: [{"Kind": "k", "KindName": "Code128"}])).barcode_type_ean13() is None
+    assert ComGateway(make_conn([])).barcode_type_ean13() is None
