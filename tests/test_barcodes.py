@@ -136,3 +136,41 @@ def test_ean13_type_is_picked_by_name_in_python_not_compared_in_the_query():
     assert "DISTINCT" in seen["q"] and "ПРЕДСТАВЛЕНИЕ(ТипШтрихкода)" in seen["q"] and "WHERE" not in seen["q"] and "&" not in seen["q"]
     assert ComGateway(make_conn(lambda t, p: [{"Kind": "k", "KindName": "Code128"}])).barcode_type_ean13() is None
     assert ComGateway(make_conn([])).barcode_type_ean13() is None
+
+
+def _com_gw(owned=False):
+    from unittest.mock import MagicMock
+    from _fakes import make_conn
+    from oneCInteraction.catalog_com import ComGateway
+    conn = make_conn([])
+    conn.c_v8.InformationRegisters = MagicMock()
+    gw = ComGateway(conn)
+    gw.barcode_owners = lambda code: [{"owner_uuid": "u", "variety_uuid": ""}] if (owned or getattr(gw, "_written", False)) else []
+    gw.barcode_type_ean13 = lambda: "EAN13-VALUE"
+    conn.c_v8.Catalogs.Качество.Новый.IsEmpty.return_value = False
+    card = MagicMock()
+    gw.ref = lambda kind, uuid: card
+    return gw, card
+
+
+def test_add_barcode_fills_every_field_like_1c_does():
+    gw, card = _com_gw()
+    c_rec = gw.c_v8.InformationRegisters.Штрихкоды.CreateRecordSet.return_value.Add.return_value
+    c_set = gw.c_v8.InformationRegisters.Штрихкоды.CreateRecordSet.return_value
+    c_set.Write.side_effect = lambda replace: setattr(gw, "_written", True)
+    gw.add_barcode("u", "", "2000985449861")
+    assert (c_rec.Штрихкод, c_rec.ТипШтрихкода, c_rec.Владелец) == ("2000985449861", "EAN13-VALUE", card)
+    assert c_rec.ЕдиницаИзмерения == card.ЕдиницаХраненияОстатков
+    assert c_rec.Качество == gw.c_v8.Catalogs.Качество.Новый and c_rec.СерияНоменклатуры == gw.c_v8.Catalogs.СерииНоменклатуры.EmptyRef.return_value
+    assert c_rec.ХарактеристикаНоменклатуры == gw.c_v8.Catalogs.ХарактеристикиНоменклатуры.EmptyRef.return_value
+    c_set.Write.assert_called_once_with(False)
+
+
+def test_add_barcode_failure_names_the_step_and_keeps_the_1c_text():
+    import pytest
+    from oneCInteraction import OneCError
+    gw, _ = _com_gw()
+    gw.c_v8.InformationRegisters.Штрихкоды.CreateRecordSet.return_value.Write.side_effect = RuntimeError("Поле не знайдено: Качество")
+    with pytest.raises(OneCError) as ei:
+        gw.add_barcode("u", "", "2000985449861")
+    assert "запис набору" in str(ei.value) and "Поле не знайдено" in str(ei.value) and "2000985449861" in str(ei.value)
